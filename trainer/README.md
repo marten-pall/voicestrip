@@ -52,15 +52,31 @@ Iga treening loob kausta `runs/<run_name>_<YYYYMMDD_HHMMSS>/`:
 | `metrics.csv`          | epohhi kaupa train/val loss + täpsus + LR                     |
 | `best.pt` / `last.pt`  | parim (val täpsuse järgi) ja viimane kontrollpunkt            |
 | `confusion_matrix.png` | testihulga segadusmaatriks                                    |
+| `training_curves.png`  | loss ja täpsus epohhi kaupa (train vs val), uueneb iga epohhi järel |
 | `training_log.txt`     | kogu logi (sh batch-taseme read)                              |
+
+Vanema jooksu graafiku saab joonistada hiljem: `python plot_curves.py` (uusim jooks) või
+`python plot_curves.py runs/<run>`.
 
 ### Hindamine
 
 ```bash
 python eval.py --checkpoint runs/<run>/best.pt                  # salvestatud testijaotus
 python eval.py --checkpoint runs/<run>/best.pt --split all      # kõik klipid
+python eval.py --checkpoint runs/<run>/best.pt --recording-name test   # salvestused nimega 'test'
 python eval.py --checkpoint runs/<run>/best.pt --wav-dir minu_wavid/
 ```
+
+`--recording-name`: ausaks testiks salvesta kogujas uus sessioon (nt nimega `test`, iga sõna eraldi
+salvestusena) ja hinda seda **enne** järgmist treeningut — siis pole mudel neid klippe näinud.
+Võetakse kõik selle nimega salvestuste klipid, kõigist sildikaustadest (ka `test (2)` jne).
+Treening jätab need salvestused vaikimisi välja (`data.exclude_recordings: ["test"]` failis
+`utils/config.py`), nii et testisessioon jääb ausaks ka pärast uut treeningut. Kui tahad need klipid
+hiljem treeningusse lisada: `python train.py -o "data.exclude_recordings=[]"`.
+
+Iga hindamine prindib ka **kindluse** (tõenäosuse): keskmine kindlus klassi kohta ning kõik valed ja
+ebakindlad klipid (alla `--threshold`, vaikimisi 0.80 = ESP32 `KWS_THRESHOLD`, millest madalamal seade ei
+reageeri). Kõigi klippide kõigi klasside tõenäosused lähevad faili `runs/<run>/eval_<split>_predictions.csv`.
 
 `--wav-dir`: kui WAV on sildinimelises kaustas (`minu_wavid/punane/x.wav`), arvutatakse täpsus;
 muidu prinditakse ainult ennustused.
@@ -95,7 +111,7 @@ class ModelConfig:
     })
 ```
 
-`num_classes` lisatakse automaatselt — see on klasside arv `data.classes`-is (praegu 5). Kui paned selle
+`num_classes` lisatakse automaatselt — see on klasside arv `data.classes`-is (vaikimisi 4: `kone, sisse, taust, valja`). Kui paned selle
 ise `model.args` alla ja see ei klapi, annab treening vea.
 
 Train:
@@ -119,7 +135,7 @@ tehakse täpselt nii suur, teiste siltide klipid jäetakse välja:
 @dataclass
 class DataConfig:
     ...
-    classes: list[str] | None = field(default_factory=lambda: ["kone", "punane", "sisse", "taust", "valja"])  # None = kõik 12
+    classes: list[str] | None = field(default_factory=lambda: ["kone", "sisse", "taust", "valja"])  # None = kõik 12
 ```
 
 või ilma configi muutmata:
@@ -163,8 +179,9 @@ Kõik võtmed on kohustuslikud — puuduv või valesti kirjutatud võti annab ko
 
 - **data** — CSV ja klippide asukoht, `classes` (alamhulk või `null`), `split_by` (vt ülal), diskreetimissagedus, klipi pikkus (lühem → nullidega, pikem → keskelt lõigatud),
   val/test osakaal, seeme, DataLoaderi töötajad. Klassid, kus on alla 3 klipi, lähevad ainult treeningusse.
-- **features** — `melspec` või `mfcc`, FFT/akna/hüppe parameetrid, normaliseerimine
-  (keskmine/std arvutatakse treeninghulgalt ja salvestatakse kontrollpunkti).
+- **features** — `melspec` (ESP32 toetab ainult seda) või `mfcc`, FFT/akna/hüppe parameetrid, normaliseerimine
+  (keskmine/std arvutatakse treeninghulgalt ja salvestatakse kontrollpunkti). Vaikimisi `n_fft=512`,
+  aken 400, hüpe 160, `center=false` → 40 × 97 tunnust 1 s kohta; ESP32 arvutab täpselt sama (vt Eksport).
 - **augment** — ainult treeningul: ajanihe, helitugevus, `taust` klippide segamine juhusliku SNR-iga,
   SpecAugment (sagedus- ja ajamaskid). `enabled: false` lülitab kõik välja.
 - **model** — registri nimi + konstruktori argumendid. `num_classes` tuletatakse `data.classes`-ist, configis seda pole.
@@ -173,16 +190,42 @@ Kõik võtmed on kohustuslikud — puuduv või valesti kirjutatud võti annab ko
 - **logging** — jooksu nimi, kaust, batch-logi sagedus, TensorBoard (`pip install tensorboard`),
   `save_best_only: false` salvestab iga epohhi.
 
+## Eksport ESP32-le
+
+TFLite teisendus töötab ainult Linuxis — Windowsis WSL-i Ubuntu kaudu. Ühekordne seadistus (Python 3.12
+`uv`-ga, sest Ubuntu enda Python võib olla uuem kui litert-torch toetab):
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+uv venv --python 3.12 ~/vs-export && source ~/vs-export/bin/activate
+uv pip install litert-torch torchaudio pyyaml matplotlib tqdm
+cd /mnt/c/<tee>/voicestrip/trainer
+```
+
+```bash
+python export.py --checkpoint runs/<run>/best.pt
+python export.py --checkpoint runs/<run>/best.pt --features-only   # ilma TFLite'ita (töötab ka Windowsis)
+```
+
+`export.py`:
+
+1. ehitab firmware tunnuste algoritmi (`FirmwareFeatures`, sama mis `esp32/voicestrip/kws.cpp`) ja võrdleb
+   seda treeneri extractoriga päris klippidel (lubatud max erinevus 1e-3, tavaliselt ~1e-6);
+2. kvantiseerib mudeli int8-ks (pt2e, kalibreerimine ~300 treeningklipiga; `--float` = float32) ja
+   võrdleb TFLite ja PyTorchi täpsust testijaotusel;
+3. kirjutab `esp32/voicestrip/features.h`, `model_data.h`, `test_clip.h` ning `models/voicestrip.{pt,tflite}`.
+
+Kolmel päisel on sama `EXPORT_ID` ja firmware ei kompileeru, kui need on eri ekspordist. `test_clip.h`
+abil kontrollib firmware (`KWS_SELFTEST 1`), et seadmes tulevad samad tunnused ja tõenäosused.
+
+Firmware toetab mudeli ope, mis on `kws.cpp` resolveris (Conv2D, MaxPool, Mean, FullyConnected, ReLU,
+Reshape, Transpose, Quantize, …). Uue kihi lisamisel prindib eksport TFLite op-ide nimekirja; puuduv op
+tuleb lisada sinna.
+
 ## Teadmiseks
 
-- Sildid on failis `labels.py` (tähestikulises järjekorras, indeksid sõltuvad sellest) — hoia kooskõlas
-  kollektori `LABELS`-iga.
+- Sildid tulevad failist `../labels.json` (ühine kogujaga); indeksid on võtmete tähestikulises järjekorras.
+  Kontrollpunkt salvestab oma klassid (`classes`), eval ja eksport loevad need sealt.
 - Kollektoris võivad kastid kattuda. Kui sama salvestuse kattuvad klipid satuvad eri jaotustesse,
   võib testitäpsus olla optimistlik.
 - WAV-id loetakse standardse `wave` mooduliga (torchaudio ≥ 2.9 `load()` vajaks TorchCodecit + FFmpegi).
-
-## Edaspidi
-
-- ESP32 export: PyTorch → ONNX → TensorFlow Lite (int8 kvantimine) → TFLite Micro. Hoia mudel väike
-  (kümned tuhanded parameetrid), et see mikrokontrollerisse mahuks.
-- Tunnuste arvutus seadmes peab vastama `features` sektsioonile (sama mel-filterpank, hop, normaliseerimine).

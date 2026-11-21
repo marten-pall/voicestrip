@@ -18,8 +18,8 @@ import torch
 from torch import nn
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from data import (VoiceDataset, build_spec_augment, build_waveform_augment, leakage_report, load_items, save_split_ids,
-                  stratified_split)
+from data import (VoiceDataset, build_spec_augment, build_waveform_augment, leakage_report, load_items,
+                  recording_name_matches, save_split_ids, stratified_split)
 from engine import (build_optimizer, build_scheduler, class_weights, evaluate, make_loader, param_summary,
                     save_checkpoint, train_one_epoch)
 from features import get_extractor
@@ -27,7 +27,7 @@ from labels import resolve_classes
 from models import available_models, get_model
 from utils.config import Config, load_config, save_config
 from utils.logger import MetricsLogger, setup_logging
-from utils.metrics import confusion_matrix_plot, format_report
+from utils.metrics import confusion_matrix_plot, format_report, training_curves_plot
 from utils.seed import set_seed
 
 TRAINER_DIR = Path(__file__).resolve().parent
@@ -70,6 +70,12 @@ def main() -> None:
     # ---- data
     log.info("Classes (%d): %s", len(classes), ", ".join(classes))
     all_items = load_items(cfg.data.csv_path, cfg.data.clips_dir)  # every known label
+    if cfg.data.exclude_recordings:
+        held_out = [it for it in all_items if recording_name_matches(it.recording_name, cfg.data.exclude_recordings)]
+        held_ids = {it.clip_id for it in held_out}
+        all_items = [it for it in all_items if it.clip_id not in held_ids]  # not trained on, not used as noise either
+        log.info("Held out %d clips of recordings named %s (data.exclude_recordings)",
+                 len(held_out), ", ".join(cfg.data.exclude_recordings))
     items = [it for it in all_items if it.label in classes]
     ignored = Counter(it.label for it in all_items if it.label not in classes)
     if ignored:
@@ -169,6 +175,10 @@ def main() -> None:
             save_checkpoint(run_dir / "last.pt", model, extractor, cfg, classes, epoch, val.acc, split_ids)
             if not cfg.logging.save_best_only:
                 save_checkpoint(run_dir / f"epoch_{epoch:03d}.pt", model, extractor, cfg, classes, epoch, val.acc, split_ids)
+
+            # redrawn every epoch, so training_curves.png can be watched while the run is going
+            training_curves_plot(metrics_log.csv_path, run_dir / "training_curves.png", best_epoch,
+                                 title=cfg.logging.run_name)
 
             if 0 < t.early_stopping_patience <= stale:
                 log.info("Early stopping: no val improvement for %d epochs", stale)

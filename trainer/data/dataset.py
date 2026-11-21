@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
 import wave
 from collections import Counter
 from dataclasses import dataclass
@@ -27,6 +28,14 @@ class ClipItem:
     recording_id: str
     source: str
     start_sec: float = 0.0   # position in the original recording (used to detect overlapping clips)
+    recording_name: str = ""  # name given in the collector (eval.py --recording-name)
+
+
+def recording_name_matches(name: str, wanted: list[str]) -> bool:
+    """Case-insensitive name match that also accepts the collector's duplicate suffix:
+    'test' matches 'Test', 'test (2)', 'test (3)', ..."""
+    base = re.sub(r"\s*\(\d+\)$", "", name.strip()).lower()
+    return base in {w.strip().lower() for w in wanted}
 
 
 def load_items(csv_path: Path, clips_dir: Path, classes: list[str] | None = None) -> list[ClipItem]:
@@ -55,7 +64,7 @@ def load_items(csv_path: Path, clips_dir: Path, classes: list[str] | None = None
             missing.append(row["clip_id"])
             continue
         items.append(ClipItem(row["clip_id"], path, label, row["recording_id"], row.get("source", ""),
-                              float(row.get("start_sec") or 0.0)))
+                              float(row.get("start_sec") or 0.0), row.get("recording_name", "")))
 
     if unknown_labels:
         log.warning("Skipped %d rows with labels not in LABELS: %s", sum(unknown_labels.values()), dict(unknown_labels))

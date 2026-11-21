@@ -9,7 +9,7 @@ Input tensor shape (standard):
     - B = batch size
     - 1 = single-channel feature map
     - n_mels = features.n_mels in utils/config.py (default 40); n_mfcc (13) if features.type is mfcc
-    - n_frames = ~101 for 1s audio at 16kHz with hop_length=160
+    - n_frames = 97 for 1 s audio at 16 kHz (n_fft=512, hop_length=160, center=False)
 
 Output tensor shape:
     logits: [B, num_classes]
@@ -23,27 +23,36 @@ import torch
 import torch.nn as nn
 
 from .registry import register_model
-from .configs.cnn_config import CnnConfig as cfg
+
 
 @register_model("my_model")
 class MyModel(nn.Module):
-    def __init__(self, in_channels_1 = cfg.in_channels_1, out_channels_1 = cfg.out_channels_1, kernel_size= cfg.kernel_size, dropout = cfg.dropout, pool_size = cfg.pool_size, num_classes = cfg.num_classes):
-        """
-        Example signature:
-            def __init__(self, num_classes, channels=32, dropout=0.3):
+    def __init__(self, num_classes: int, channels: list[int] = (32, 48, 64, 96, 128), kernel_size: int = 3,
+                 pool_size: int = 2, dropout: float = 0.2) -> None:
+        """Hyperparameters come from utils/config.py -> model.args (num_classes from data.classes).
 
-        .\venv\Scripts\python.exe train.py
+        One block per entry in `channels`: conv -> BatchNorm -> ReLU, then max-pool after every
+        block except the last. Each pool halves the grid, so the deeper blocks see a larger part of
+        the clip: with 5 blocks a neuron in the last block covers ~0.8 s and the whole mel range -
+        the whole word, not just a short piece of it (2 blocks only covered ~80 ms).
+        Only Conv2D / ReLU / MaxPool / Mean / FullyConnected: all cheap int8 ops on the ESP32.
         """
         super().__init__()
         padding = kernel_size // 2
-        self.conv1 = nn.Conv2d(in_channels=in_channels_1, out_channels=out_channels_1, kernel_size=kernel_size, padding=padding)
-        self.BatchNorm1 = nn.BatchNorm2d(num_features=out_channels_1)
-        self.conv2 = nn.Conv2d(in_channels=out_channels_1, out_channels=out_channels_1, kernel_size=kernel_size, padding=padding)
-        self.BatchNorm2 = nn.BatchNorm2d(num_features=out_channels_1)
-        self.Silu = nn.SiLU()
-        self.pool = nn.MaxPool2d(pool_size)
+        blocks = []
+        in_ch = 1
+        for i, out_ch in enumerate(channels):
+            blocks += [
+                nn.Conv2d(in_ch, out_ch, kernel_size=kernel_size, padding=padding, bias=False),  # BN has the bias
+                nn.BatchNorm2d(out_ch),
+                nn.ReLU(),
+            ]
+            if i < len(channels) - 1:
+                blocks.append(nn.MaxPool2d(pool_size))
+            in_ch = out_ch
+        self.features = nn.Sequential(*blocks)
         self.dropout = nn.Dropout(dropout)
-        self.Output = nn.Linear(out_channels_1, num_classes)
+        self.Output = nn.Linear(in_ch, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -53,18 +62,11 @@ class MyModel(nn.Module):
         Returns:
             logits: [B, num_classes]
         """
-        x = self.conv1(x)            # [B, 1, 40, 101] -> [B, C, 40, 101]
-        x = self.BatchNorm1(x)
-        x = self.Silu(x)
-        x = self.pool(x)             # -> [B, C, 20, 50]
+        x = self.features(x)         # [B, 1, 40, 97] -> 20x48 -> 10x24 -> 5x12 -> [B, C, 2, 6]
 
-        x = self.conv2(x)
-        x = self.BatchNorm2(x)
-        x = self.Silu(x)
-
-        # Collapse the time/frequency grid so the classifier sees one value per
-        # channel. nn.Linear works on the LAST dimension, so without this it
-        # would try to multiply the 50 frames by a weight expecting C.
+        # Collapse the remaining time/frequency grid so the classifier sees one value per
+        # channel. nn.Linear works on the LAST dimension, so without this it would try to
+        # multiply the frames by a weight expecting C.
         x = x.mean(dim=(2, 3))       # -> [B, C]
         x = self.dropout(x)
         x = self.Output(x)           # -> [B, num_classes]
