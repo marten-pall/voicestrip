@@ -6,7 +6,7 @@
     python eval.py --checkpoint runs/<run>/best.pt --wav-dir some/folder
 
 --recording-name: every clip (all labels) of the recordings with that name in the collector -
-record a new session, name it e.g. 'test', and evaluate it before the next training run uses it.
+record a new session and name it 'test': training leaves it out (data.exclude_recordings).
 
 --wav-dir: every *.wav below the folder is predicted. If a WAV sits in a folder
 named after a label (e.g. some/folder/punane/x.wav) it counts as ground truth
@@ -22,9 +22,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from data import ClipItem, VoiceDataset, load_items, recording_name_matches, select_by_ids
+from data import ClipItem, VoiceDataset, load_items, recording_matches, select_by_ids
 from engine import evaluate, load_checkpoint, make_loader
-from utils.config import default_raw
 from utils.logger import setup_logging
 from utils.metrics import confusion_matrix_plot, format_report
 
@@ -39,8 +38,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--recording-name", nargs="+", metavar="NAME",
                         help="only clips of recordings with this name (case-insensitive, also 'test (2)' etc.)")
     parser.add_argument("--wav-dir", type=Path, help="evaluate an arbitrary folder of WAVs instead")
-    parser.add_argument("--current-data", action="store_true",
-                        help="use the data section of utils/config.py instead of the one stored in the checkpoint")
     parser.add_argument("--threshold", type=float, default=0.80,
                         help="confidence the ESP32 needs to act (KWS_THRESHOLD); clips below it are listed")
     parser.add_argument("--batch-size", type=int, default=64)
@@ -103,12 +100,7 @@ def main() -> None:
     log = setup_logging()
     device = torch.device(args.device)
 
-    raw_config = None
-    if args.current_data:
-        ckpt_cfg = torch.load(args.checkpoint, map_location="cpu", weights_only=False)["config"]
-        ckpt_cfg["data"] = default_raw()["data"]  # only the data section is swapped
-        raw_config = ckpt_cfg
-    model, extractor, cfg, ckpt = load_checkpoint(args.checkpoint, device, TRAINER_DIR, raw_config)
+    model, extractor, cfg, ckpt = load_checkpoint(args.checkpoint, device, TRAINER_DIR)
     classes = ckpt["classes"]
     log.info("Checkpoint: %s (model %s, epoch %d, val acc %.1f%%)",
              args.checkpoint, ckpt["model_name"], ckpt["epoch"], ckpt["val_acc"] * 100)
@@ -120,7 +112,7 @@ def main() -> None:
     else:
         all_items = load_items(cfg.data.csv_path, cfg.data.clips_dir, classes)
         if args.recording_name:
-            items = [it for it in all_items if recording_name_matches(it.recording_name, args.recording_name)]
+            items = [it for it in all_items if recording_matches(it, args.recording_name)]
             source = "recording " + ", ".join(args.recording_name)
             trained_on = set(ckpt["split_ids"]["train"]) | set(ckpt["split_ids"]["val"])
             seen = sum(it.clip_id in trained_on for it in items)

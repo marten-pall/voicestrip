@@ -1,4 +1,4 @@
-"""Run logging: stdout (rich if installed) + training_log.txt + metrics.csv + optional TensorBoard.
+"""Run logging: stdout + training_log.txt + metrics.csv.
 
 Library modules log through the standard `logging` module
 (`logging.getLogger(__name__)`); `setup_logging` attaches the handlers.
@@ -24,13 +24,8 @@ def setup_logging(log_file: Path | None = None) -> logging.Logger:
     for handler in list(root.handlers):
         root.removeHandler(handler)
 
-    try:
-        from rich.logging import RichHandler
-        console: logging.Handler = RichHandler(show_path=False, log_time_format=_DATEFMT)
-        console.setFormatter(logging.Formatter("%(message)s"))
-    except ImportError:
-        console = logging.StreamHandler(sys.stdout)
-        console.setFormatter(logging.Formatter(_FMT, _DATEFMT))
+    console = logging.StreamHandler(sys.stdout)
+    console.setFormatter(logging.Formatter(_FMT, _DATEFMT))
     console.setLevel(logging.INFO)
     root.addHandler(console)
 
@@ -46,32 +41,14 @@ def setup_logging(log_file: Path | None = None) -> logging.Logger:
 
 
 class MetricsLogger:
-    """Per-epoch metrics -> metrics.csv (+ TensorBoard scalars if enabled)."""
+    """Per-epoch metrics -> metrics.csv."""
 
-    def __init__(self, run_dir: Path, tensorboard: bool) -> None:
+    def __init__(self, run_dir: Path) -> None:
         self.csv_path = run_dir / "metrics.csv"
         with self.csv_path.open("w", newline="", encoding="utf-8") as f:
             csv.DictWriter(f, fieldnames=METRIC_FIELDS).writeheader()
-
-        self.tb = None
-        if tensorboard:
-            try:
-                from torch.utils.tensorboard import SummaryWriter
-                self.tb = SummaryWriter(log_dir=str(run_dir / "tensorboard"))
-            except ImportError:
-                logging.getLogger(__name__).warning(
-                    "logging.tensorboard is true but tensorboard is not installed (pip install tensorboard)")
 
     def log_epoch(self, row: dict[str, Any]) -> None:
         with self.csv_path.open("a", newline="", encoding="utf-8") as f:
             csv.DictWriter(f, fieldnames=METRIC_FIELDS).writerow(
                 {k: (f"{v:.6g}" if isinstance(v, float) else v) for k, v in row.items()})
-        if self.tb is not None:
-            for key, value in row.items():
-                if key != "epoch" and value is not None:
-                    self.tb.add_scalar(key, value, row["epoch"])
-            self.tb.flush()
-
-    def close(self) -> None:
-        if self.tb is not None:
-            self.tb.close()

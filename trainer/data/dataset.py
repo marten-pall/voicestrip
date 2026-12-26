@@ -31,11 +31,13 @@ class ClipItem:
     recording_name: str = ""  # name given in the collector (eval.py --recording-name)
 
 
-def recording_name_matches(name: str, wanted: list[str]) -> bool:
-    """Case-insensitive name match that also accepts the collector's duplicate suffix:
-    'test' matches 'Test', 'test (2)', 'test (3)', ..."""
-    base = re.sub(r"\s*\(\d+\)$", "", name.strip()).lower()
-    return base in {w.strip().lower() for w in wanted}
+def recording_matches(item: ClipItem, wanted: list[str]) -> bool:
+    """True if the clip's recording is listed in `wanted`, by recording_id ('20261220_001', exactly
+    that recording) or by name: case-insensitive, with or without the collector's duplicate suffix,
+    so 'test' matches 'Test', 'test (2)', ... while 'test (2)' matches only that one."""
+    name = item.recording_name.strip().lower()
+    base = re.sub(r"\s*\(\d+\)$", "", name)
+    return not {w.strip().lower() for w in wanted}.isdisjoint({item.recording_id.lower(), name, base} - {""})
 
 
 def load_items(csv_path: Path, clips_dir: Path, classes: list[str] | None = None) -> list[ClipItem]:

@@ -378,8 +378,8 @@
   }
 
   // ---------------------------------------------------- server-side source (ESP32)
-  // Audio is streamed to the server over WiFi (ESP32); the browser
-  // only starts/stops it, shows the level, and then loads the finished WAV into the same editor.
+  // The ESP32 streams audio to the server over WiFi; the browser only starts/stops it, shows
+  // the level, and then loads the finished WAV into the same editor.
 
   const isServerSource = (source) => source in SERVER_SOURCES;
   const srv = () => SERVER_SOURCES[state.source];

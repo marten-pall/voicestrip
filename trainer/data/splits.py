@@ -3,7 +3,6 @@
 Clips are first grouped, then whole groups are assigned to splits, so related
 clips can never end up on both sides of the train/test boundary:
 
-- "clip":      every clip is its own group (old behaviour; overlapping boxes leak)
 - "overlap":   clips of the same recording whose audio overlaps (start times closer
                than one clip length, chained) form one group
 - "recording": all clips of a recording form one group ("new session" test;
@@ -26,7 +25,7 @@ from .dataset import ClipItem
 log = logging.getLogger(__name__)
 
 SPLITS = ("train", "val", "test")
-SPLIT_MODES = ("clip", "overlap", "recording")
+SPLIT_MODES = ("overlap", "recording")
 EPS = 1e-6  # boxes that merely touch (e.g. 0.45 s and 1.45 s) do not overlap
 Group = list[ClipItem]
 
@@ -34,8 +33,6 @@ Group = list[ClipItem]
 def make_groups(items: list[ClipItem], split_by: str, clip_duration_sec: float) -> list[Group]:
     if split_by not in SPLIT_MODES:
         raise ValueError(f"data.split_by must be one of {SPLIT_MODES}, got '{split_by}'")
-    if split_by == "clip":
-        return [[it] for it in items]
 
     by_recording: dict[str, list[ClipItem]] = defaultdict(list)
     for item in items:
@@ -91,7 +88,7 @@ def _assign(groups: list[Group], val_frac: float, test_frac: float) -> dict[str,
 
 
 def stratified_split(items: list[ClipItem], val_frac: float, test_frac: float, seed: int,
-                     split_by: str = "clip", clip_duration_sec: float = 1.0) -> dict[str, list[ClipItem]]:
+                     split_by: str = "overlap", clip_duration_sec: float = 1.0) -> dict[str, list[ClipItem]]:
     """Group-aware, label-stratified split. Labels with fewer than 3 groups go to train only."""
     groups = make_groups(items, split_by, clip_duration_sec)
     by_label: dict[str, list[Group]] = defaultdict(list)
@@ -111,7 +108,7 @@ def stratified_split(items: list[ClipItem], val_frac: float, test_frac: float, s
             for group in assigned_groups:
                 splits[name].extend(group)
 
-    unit = {"clip": "clips", "overlap": "overlap groups", "recording": "recordings"}[split_by]
+    unit = {"overlap": "overlap groups", "recording": "recordings"}[split_by]
     log.info("Split by %s: %d clips in %d %s", split_by, len(items), len(groups), unit)
     for name in ("val", "test"):
         present = {it.label for it in splits[name]}

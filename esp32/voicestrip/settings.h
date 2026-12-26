@@ -56,7 +56,7 @@
 #define LED_STRIP_FULL_MA 6000  // strip current at full white (5 m of 60 LED/m 5050 = ~1.2 A/m)
 #endif
 #ifndef LED_MAX_CURRENT_MA
-#define LED_MAX_CURRENT_MA 0  // e.g. 5000: dims only colours that would draw more (white, yellow); 0 = off
+#define LED_MAX_CURRENT_MA 0  // e.g. 5000: dims only colours that would draw more than this; 0 = off
 #endif
 #ifndef LED_BRIGHTNESS
 #define LED_BRIGHTNESS 24  // collector mode: brightness of the status colours (0 = dark)

@@ -363,15 +363,9 @@ def store_recording(pcm: bytes, name: str, default_label: str, source: str,
 
 @app.post("/api/upload-recording")
 def upload_recording():
-    # Raw Int16 PCM body + query-string fields (browser), or multipart with an
-    # 'audio' file + form fields (e.g. curl uploads of an existing WAV's PCM).
-    if "audio" in request.files:
-        pcm = request.files["audio"].read()
-        fields = request.form
-    else:
-        pcm = request.get_data()
-        fields = request.args
-
+    """Browser recording: raw Int16 PCM body, the rest in the query string."""
+    fields = request.args
+    pcm = request.get_data()
     pcm = pcm[: len(pcm) - (len(pcm) % SAMPLE_WIDTH)]
     if not pcm:
         return api_error("Empty recording")
@@ -379,14 +373,8 @@ def upload_recording():
     default_label = fields.get("default_label", DEFAULT_LABEL)
     if default_label not in LABELS:
         return api_error(f"Unknown label: {default_label}")
-    source = fields.get("source", "browser")
-    result = store_recording(pcm, fields.get("name") or "", default_label, source)
+    result = store_recording(pcm, fields.get("name") or "", default_label, "browser")
     return jsonify({**result, "waveform": compute_peaks(pcm, parse_peaks(fields.get("peaks")))})
-
-
-@app.get("/api/sources")
-def list_sources():
-    return jsonify({"browser": True, "esp32": esp32.online})
 
 
 # --------------------------------------------------------------------------- #
@@ -446,11 +434,11 @@ def esp32_start_recording():
     try:
         with _lock:  # reserve the id
             recording_id = next_recording_id()
-            started_at = esp32.start(recording_id, str(data.get("name") or ""), default_label)
+            esp32.start(recording_id, str(data.get("name") or ""), default_label)
     except Exception as exc:  # noqa: BLE001
         return esp32_error(exc)
     print(f"Started ESP32 recording {recording_id}", flush=True)
-    return jsonify({"recording_id": recording_id, "started_at": started_at})
+    return jsonify({"recording_id": recording_id})
 
 
 @app.get("/api/esp32/recording-status")
@@ -470,8 +458,7 @@ def esp32_stop_recording():
     print(f"Stopped ESP32 recording {recording_id} ({result['duration_sec']:.1f} s)"
           + (f" - {meta['warning']}" if meta["warning"] else ""), flush=True)
     warning = "; ".join(w for w in (meta["warning"], result.pop("csv_warning")) if w) or None
-    return jsonify({**result, "warning": warning,
-                    "waveform": compute_peaks(pcm, parse_peaks(data.get("peaks")))})
+    return jsonify({**result, "warning": warning})
 
 
 @app.get("/api/esp32/peak")
@@ -557,7 +544,6 @@ def save_clips():
 
     return jsonify({
         "saved_count": len(rows),
-        "clip_ids": [r["clip_id"] for r in rows],
         "clips": [clip_summary(r) for r in rows],
     })
 
@@ -657,7 +643,7 @@ def list_clips():
     ]
     clips.sort(key=lambda r: (r["created_at"], r["clip_id"]), reverse=True)
     present = {r.get("source") or "" for r in all_clips} - {""}
-    sources = list(SOURCES) + sorted(present - set(SOURCES))  # known ones first, then e.g. "upload"
+    sources = list(SOURCES) + sorted(present - set(SOURCES))  # known ones first, then any others in the CSV
     return jsonify({"clips": clips, "counts": counts, "total": len(all_clips), "sources": sources})
 
 

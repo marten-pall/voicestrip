@@ -21,6 +21,3 @@ def get_model(name: str, **kwargs: Any) -> nn.Module:
         raise KeyError(f"Unknown model '{name}'. Available: {list(_MODELS)}")
     return _MODELS[name](**kwargs)
 
-
-def available_models() -> list[str]:
-    return sorted(_MODELS)

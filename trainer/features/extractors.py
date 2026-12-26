@@ -1,9 +1,9 @@
-"""Waveform -> 2-D features for the CNNs.
+"""Waveform -> log-mel features for the CNN.
 
-Extractors are nn.Modules so they run batched on the GPU inside the training
-loop: [B, 1, N] -> [B, 1, n_features, n_frames] (a single clip [1, N] gives
-[1, n_features, n_frames]). Per-feature mean/std are buffers, fitted once on
-the training set and saved with the checkpoint.
+An nn.Module, so it runs batched on the GPU inside the training loop: [B, 1, N] ->
+[B, 1, n_mels, n_frames]. Per-band mean/std are buffers, fitted once on the training
+set and saved with the checkpoint. The ESP32 computes the same features in C++
+(esp32/voicestrip/kws.cpp); export.py checks that both agree.
 """
 
 from __future__ import annotations
@@ -21,18 +21,24 @@ log = logging.getLogger(__name__)
 
 
 class FeatureExtractor(nn.Module):
-    def __init__(self, n_features: int, normalize: bool, norm_eps: float) -> None:
+    """log(mel power + eps), normalised per mel band."""
+
+    def __init__(self, cfg: FeaturesConfig, sample_rate: int) -> None:
         super().__init__()
-        self.n_features = n_features
-        self.normalize = normalize
-        self.norm_eps = norm_eps
-        self.register_buffer("mean", torch.zeros(n_features, 1))
-        self.register_buffer("std", torch.ones(n_features, 1))
+        self.normalize = cfg.normalize
+        self.norm_eps = cfg.norm_eps
+        self.log_eps = cfg.log_eps
+        self.mel = T.MelSpectrogram(
+            sample_rate=sample_rate, n_fft=cfg.n_fft, win_length=cfg.win_length,
+            hop_length=cfg.hop_length, n_mels=cfg.n_mels, center=cfg.center,
+        )
+        self.register_buffer("mean", torch.zeros(cfg.n_mels, 1))
+        self.register_buffer("std", torch.ones(cfg.n_mels, 1))
         self.register_buffer("fitted", torch.tensor(False))
 
     def compute(self, wav: torch.Tensor) -> torch.Tensor:
-        """Unnormalised features; implemented by subclasses."""
-        raise NotImplementedError
+        """Unnormalised features."""
+        return torch.log(self.mel(wav) + self.log_eps)
 
     def forward(self, wav: torch.Tensor) -> torch.Tensor:
         features = self.compute(wav)
@@ -45,7 +51,7 @@ class FeatureExtractor(nn.Module):
     @torch.no_grad()
     def fit_stats(self, loader: DataLoader, device: torch.device) -> None:
         """Per-feature mean/std over every frame of every clip in `loader`."""
-        total = torch.zeros(self.n_features, dtype=torch.float64, device=device)
+        total = torch.zeros(self.mean.shape[0], dtype=torch.float64, device=device)
         total_sq = torch.zeros_like(total)
         count = 0
         for wav, _ in loader:
@@ -62,43 +68,3 @@ class FeatureExtractor(nn.Module):
         self.fitted.fill_(True)
         log.info("Feature stats fitted on %d frames (mean %.3f, std %.3f averaged over features)",
                  count, mean.mean().item(), std.mean().item())
-
-
-class MelSpectrogramExtractor(FeatureExtractor):
-    """log(mel power + eps)."""
-
-    def __init__(self, cfg: FeaturesConfig, sample_rate: int) -> None:
-        super().__init__(cfg.n_mels, cfg.normalize, cfg.norm_eps)
-        self.log_eps = cfg.log_eps
-        self.mel = T.MelSpectrogram(
-            sample_rate=sample_rate, n_fft=cfg.n_fft, win_length=cfg.win_length,
-            hop_length=cfg.hop_length, n_mels=cfg.n_mels, center=cfg.center,
-        )
-
-    def compute(self, wav: torch.Tensor) -> torch.Tensor:
-        return torch.log(self.mel(wav) + self.log_eps)
-
-
-class MFCCExtractor(FeatureExtractor):
-    def __init__(self, cfg: FeaturesConfig, sample_rate: int) -> None:
-        super().__init__(cfg.n_mfcc, cfg.normalize, cfg.norm_eps)
-        self.mfcc = T.MFCC(
-            sample_rate=sample_rate, n_mfcc=cfg.n_mfcc, log_mels=True,
-            melkwargs={"n_fft": cfg.n_fft, "win_length": cfg.win_length,
-                       "hop_length": cfg.hop_length, "n_mels": cfg.n_mels, "center": cfg.center},
-        )
-
-    def compute(self, wav: torch.Tensor) -> torch.Tensor:
-        return self.mfcc(wav)
-
-
-_EXTRACTORS: dict[str, type[FeatureExtractor]] = {
-    "melspec": MelSpectrogramExtractor,
-    "mfcc": MFCCExtractor,
-}
-
-
-def get_extractor(cfg: FeaturesConfig, sample_rate: int) -> FeatureExtractor:
-    if cfg.type not in _EXTRACTORS:
-        raise KeyError(f"Unknown features.type '{cfg.type}'. Available: {list(_EXTRACTORS)}")
-    return _EXTRACTORS[cfg.type](cfg, sample_rate)

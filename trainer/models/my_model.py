@@ -1,22 +1,10 @@
-"""
-Your custom CNN model for voice command classification.
+"""The keyword CNN.
 
-Fill in __init__ and forward below. Use the training pipeline (train.py)
-without modification — it reads this via the registry.
+Input:  x [B, 1, n_mels, n_frames] normalised log-mel features (40 x 97 for 1 s at 16 kHz)
+Output: logits [B, num_classes], no softmax (CrossEntropyLoss and the firmware apply it)
 
-Input tensor shape (standard):
-    x: [B, 1, n_mels, n_frames]
-    - B = batch size
-    - 1 = single-channel feature map
-    - n_mels = features.n_mels in utils/config.py (default 40); n_mfcc (13) if features.type is mfcc
-    - n_frames = 97 for 1 s audio at 16 kHz (n_fft=512, hop_length=160, center=False)
-
-Output tensor shape:
-    logits: [B, num_classes]
-    - num_classes = number of classes in data.classes (utils/config.py); train.py
-      passes it in automatically, you don't put it in model.args
-    - Return raw logits (no softmax). Training loop applies CrossEntropyLoss,
-      which includes softmax internally.
+To try another architecture, change this class or add a new file to models/ with its own
+@register_model("name") and set model.name in utils/config.py.
 """
 
 import torch
@@ -55,13 +43,6 @@ class MyModel(nn.Module):
         self.Output = nn.Linear(in_ch, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: [B, 1, n_mels, n_frames] mel-spectrogram or MFCC features
-
-        Returns:
-            logits: [B, num_classes]
-        """
         x = self.features(x)         # [B, 1, 40, 97] -> 20x48 -> 10x24 -> 5x12 -> [B, C, 2, 6]
 
         # Collapse the remaining time/frequency grid so the classifier sees one value per

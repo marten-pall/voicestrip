@@ -122,10 +122,6 @@
       this.playhead.style.left = `${sec * this.pxPerSec}px`;
     }
 
-    hidePlayhead() {
-      this.playhead.classList.add('hidden');
-    }
-
     keepVisible(sec) {
       const x = sec * this.pxPerSec;
       const { scrollLeft, clientWidth } = this.scroller;

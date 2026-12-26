@@ -19,7 +19,7 @@
 
 // ---- LED strip ----------------------------------------------------------------
 // #define LED_MAX_BRIGHTNESS 255   // lower it (e.g. 80) if your 12 V adapter is below ~6 A for 5 m of strip
-// #define LED_MAX_CURRENT_MA 5000  // current budget: dims only what would draw more (full white/yellow)
+// #define LED_MAX_CURRENT_MA 5000  // current budget: dims only colours that would draw more
 // #define LED_STRIP_FULL_MA  6000  // your strip at full white (~1.2 A per metre of 60 LED/m 5050)
 // #define LED_ACTIVE_LOW     1     // 1 = NPN level shifter board (GPIO LOW = on); 0 = MOSFET gate driven directly
 // #define LED_BRIGHTNESS     24    // collector mode status colours, 0 = dark

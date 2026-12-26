@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import copy
 import logging
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,9 +12,9 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
-from features import FeatureExtractor, get_extractor
+from features import FeatureExtractor
 from models import get_model
-from utils.config import Config, TrainingConfig, config_from_dict
+from utils.config import Config, config_from_checkpoint
 from utils.seed import seed_worker
 
 log = logging.getLogger(__name__)
@@ -120,53 +118,12 @@ def evaluate(model: nn.Module, extractor: FeatureExtractor, loader: DataLoader,
     return EvalResult(total_loss / max(labelled, 1), acc, preds, targets, probs)
 
 
-# ------------------------------------------------------------------ optimisation
-
-def build_optimizer(model: nn.Module, cfg: TrainingConfig) -> torch.optim.Optimizer:
-    """Only parameters with requires_grad (a frozen backbone is left out entirely)."""
-    params = [p for p in model.parameters() if p.requires_grad]
-    if not params:
-        raise ValueError("Model has no trainable parameters")
-    if cfg.optimizer == "adamw":
-        return torch.optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
-    if cfg.optimizer == "adam":
-        return torch.optim.Adam(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
-    if cfg.optimizer == "sgd":
-        return torch.optim.SGD(params, lr=cfg.lr, momentum=cfg.momentum, weight_decay=cfg.weight_decay)
-    raise ValueError(f"Unknown training.optimizer '{cfg.optimizer}' (adamw | adam | sgd)")
-
-
-def build_scheduler(optimizer: torch.optim.Optimizer, cfg: TrainingConfig) -> torch.optim.lr_scheduler.LambdaLR:
-    """Per-epoch LR factor: linear warmup, then cosine / step / constant."""
-    warmup = max(cfg.warmup_epochs, 0)
-    if cfg.scheduler not in ("cosine", "step", "none"):
-        raise ValueError(f"Unknown training.scheduler '{cfg.scheduler}' (cosine | step | none)")
-
-    def factor(epoch: int) -> float:
-        if epoch < warmup:
-            return (epoch + 1) / warmup
-        e = epoch - warmup
-        if cfg.scheduler == "cosine":
-            return 0.5 * (1 + math.cos(math.pi * e / max(cfg.epochs - warmup, 1)))
-        if cfg.scheduler == "step":
-            return cfg.step_gamma ** (e // max(cfg.step_size, 1))
-        return 1.0
-
-    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
-
-
 def class_weights(counts: list[int], device: torch.device) -> torch.Tensor:
     """Inverse frequency, normalised so a balanced dataset gets weight 1. Absent classes get 0."""
     present = [c for c in counts if c > 0]
     total = sum(present)
     weights = [total / (len(present) * c) if c > 0 else 0.0 for c in counts]
     return torch.tensor(weights, dtype=torch.float32, device=device)
-
-
-def param_summary(model: nn.Module) -> str:
-    total = sum(p.numel() for p in model.parameters())
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    return f"Total params: {total:,} | Trainable params: {trainable:,} (frozen: {total - trainable:,})"
 
 
 # ------------------------------------------------------------------ checkpoints
@@ -187,19 +144,17 @@ def save_checkpoint(path: Path, model: nn.Module, extractor: FeatureExtractor, c
     }, path)
 
 
-def load_checkpoint(path: Path, device: torch.device, base_dir: Path,
-                    raw_config: dict[str, Any] | None = None) -> tuple[nn.Module, FeatureExtractor, Config, dict[str, Any]]:
-    """Rebuild model + extractor from a checkpoint. `raw_config` overrides the stored config
-    (e.g. to point data paths elsewhere); features/model sections must stay compatible."""
+def load_checkpoint(path: Path, device: torch.device,
+                    base_dir: Path) -> tuple[nn.Module, FeatureExtractor, Config, dict[str, Any]]:
+    """Rebuild model + extractor from a checkpoint; relative data paths are resolved against `base_dir`."""
     ckpt = torch.load(path, map_location=device, weights_only=False)
-    raw = copy.deepcopy(raw_config or ckpt["config"])
-    raw["data"]["classes"] = ckpt["classes"]  # the trained head defines the classes, not a swapped config
-    raw["data"].setdefault("exclude_recordings", [])  # checkpoints from before this option excluded nothing
-    cfg = config_from_dict(raw, base_dir)
+    if ckpt["config"]["features"].get("type", "melspec") != "melspec":
+        raise SystemExit(f"{path} was trained on MFCC features, which are no longer supported")
+    cfg = config_from_checkpoint(ckpt["config"], base_dir)
 
     model = get_model(ckpt["model_name"], **ckpt["model_args"]).to(device)
     model.load_state_dict(ckpt["model_state"])
-    extractor = get_extractor(cfg.features, cfg.data.sample_rate).to(device)
+    extractor = FeatureExtractor(cfg.features, cfg.data.sample_rate).to(device)
     extractor.load_state_dict(ckpt["extractor_state"])
     model.eval()
     extractor.eval()

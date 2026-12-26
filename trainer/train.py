@@ -1,14 +1,15 @@
 """Train a keyword-spotting model.
 
     python train.py
-    python train.py -o training.epochs=2 -o features.type=mfcc
+    python train.py -o training.epochs=2 -o data.split_by=recording
 
-Settings are the dataclass defaults in utils/config.py.
+Settings: utils/config.py, your own changes in config.local.yaml.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import time
 from collections import Counter
 from datetime import datetime
@@ -19,12 +20,11 @@ from torch import nn
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from data import (VoiceDataset, build_spec_augment, build_waveform_augment, leakage_report, load_items,
-                  recording_name_matches, save_split_ids, stratified_split)
-from engine import (build_optimizer, build_scheduler, class_weights, evaluate, make_loader, param_summary,
-                    save_checkpoint, train_one_epoch)
-from features import get_extractor
+                  recording_matches, save_split_ids, stratified_split)
+from engine import class_weights, evaluate, make_loader, save_checkpoint, train_one_epoch
+from features import FeatureExtractor
 from labels import resolve_classes
-from models import available_models, get_model
+from models import get_model
 from utils.config import Config, load_config, save_config
 from utils.logger import MetricsLogger, setup_logging
 from utils.metrics import confusion_matrix_plot, format_report, training_curves_plot
@@ -71,11 +71,15 @@ def main() -> None:
     log.info("Classes (%d): %s", len(classes), ", ".join(classes))
     all_items = load_items(cfg.data.csv_path, cfg.data.clips_dir)  # every known label
     if cfg.data.exclude_recordings:
-        held_out = [it for it in all_items if recording_name_matches(it.recording_name, cfg.data.exclude_recordings)]
+        held_out = [it for it in all_items if recording_matches(it, cfg.data.exclude_recordings)]
         held_ids = {it.clip_id for it in held_out}
         all_items = [it for it in all_items if it.clip_id not in held_ids]  # not trained on, not used as noise either
-        log.info("Held out %d clips of recordings named %s (data.exclude_recordings)",
-                 len(held_out), ", ".join(cfg.data.exclude_recordings))
+        for entry in cfg.data.exclude_recordings:
+            n = sum(recording_matches(it, [entry]) for it in held_out)
+            if n:
+                log.info("Excluded recording '%s': %d clips (data.exclude_recordings)", entry, n)
+            else:
+                log.warning("data.exclude_recordings: '%s' matches no recording - check the spelling", entry)
     items = [it for it in all_items if it.label in classes]
     ignored = Counter(it.label for it in all_items if it.label not in classes)
     if ignored:
@@ -125,28 +129,28 @@ def main() -> None:
     test_loader = make_loader(test_ds, t.batch_size, False, nw, device, seed)
 
     # ---- features
-    extractor = get_extractor(cfg.features, sr).to(device)
+    extractor = FeatureExtractor(cfg.features, sr).to(device)
     if cfg.features.normalize:
         extractor.fit_stats(make_loader(train_plain_ds, t.batch_size, False, nw, device, seed), device)
     spec_augment = build_spec_augment(cfg.augment)
     if spec_augment is not None:
         spec_augment = spec_augment.to(device)
     sample_shape = tuple(extractor(train_plain_ds[0][0].unsqueeze(0).to(device)).shape[1:])
-    log.info("Features: %s -> input shape %s | SpecAugment: %s",
-             cfg.features.type, sample_shape, "on" if spec_augment is not None else "off")
+    log.info("Features: input shape %s | SpecAugment: %s", sample_shape, "on" if spec_augment is not None else "off")
 
     # ---- model / optimisation
     model = get_model(cfg.model.name, **cfg.model.args).to(device)
-    log.info("Model: %s %s | registered: %s", cfg.model.name, cfg.model.args, ", ".join(available_models()))
-    log.info(param_summary(model))
+    log.info("Model: %s %s | %s parameters", cfg.model.name, cfg.model.args,
+             f"{sum(p.numel() for p in model.parameters()):,}")
 
     weights = class_weights(counts, device) if t.class_weighting else None
     criterion = nn.CrossEntropyLoss(weight=weights)
     eval_criterion = nn.CrossEntropyLoss()  # unweighted, comparable across runs
-    optimizer = build_optimizer(model, t)
-    scheduler = build_scheduler(optimizer, t)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=t.lr, weight_decay=t.weight_decay)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(  # cosine decay to 0
+        optimizer, lambda e: 0.5 * (1 + math.cos(math.pi * e / t.epochs)))
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
-    metrics_log = MetricsLogger(run_dir, cfg.logging.tensorboard)
+    metrics_log = MetricsLogger(run_dir)
 
     # ---- training loop
     best_acc, best_epoch, stale = -1.0, 0, 0
@@ -173,8 +177,6 @@ def main() -> None:
             else:
                 stale += 1
             save_checkpoint(run_dir / "last.pt", model, extractor, cfg, classes, epoch, val.acc, split_ids)
-            if not cfg.logging.save_best_only:
-                save_checkpoint(run_dir / f"epoch_{epoch:03d}.pt", model, extractor, cfg, classes, epoch, val.acc, split_ids)
 
             # redrawn every epoch, so training_curves.png can be watched while the run is going
             training_curves_plot(metrics_log.csv_path, run_dir / "training_curves.png", best_epoch,
@@ -183,7 +185,6 @@ def main() -> None:
             if 0 < t.early_stopping_patience <= stale:
                 log.info("Early stopping: no val improvement for %d epochs", stale)
                 break
-    metrics_log.close()
     log.info("Best val acc %.1f%% at epoch %d", best_acc * 100, best_epoch)
 
     # ---- final test evaluation with the best checkpoint

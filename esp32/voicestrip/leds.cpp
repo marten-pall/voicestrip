@@ -188,7 +188,7 @@ void tick() {
 #if LED_MAX_CURRENT_MA > 0
     // Current budget: each channel draws ~1/3 of LED_STRIP_FULL_MA at full duty, so the strip's
     // current is proportional to r + g + b. Above the budget, scale all three down together
-    // (same colour, just dimmer) - white and yellow at full brightness are what hit it.
+    // (same colour, just dimmer) - with a budget near the full current only white hits it.
     constexpr uint32_t MAX_SUM = 765UL * LED_MAX_CURRENT_MA / LED_STRIP_FULL_MA;
     uint32_t sum = static_cast<uint32_t>(r) + g + b;
     if (sum > MAX_SUM) {

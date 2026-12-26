@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 
 import torch
+import torchaudio.functional as AF
 import torchaudio.transforms as T
 from torch import nn
 
@@ -45,6 +46,58 @@ class TimeShift:
         else:
             out[..., :shift] = wav[..., -shift:]
         return out
+
+
+class PitchSpeed:
+    """With probability `prob`, imitate another speaker: random pitch within +-`semitones` (resampling,
+    which also moves the formants like a longer/shorter vocal tract) and, independently, random
+    speaking speed within +-`speed` (WSOLA, pitch unchanged). The length stays the same."""
+
+    FRAME, HOP, SEARCH = 512, 256, 160  # samples; SEARCH covers one period of a 100 Hz voice at 16 kHz
+
+    def __init__(self, prob: float, semitones: float, speed: float) -> None:
+        self.prob = prob
+        self.semitones = semitones
+        self.speed = speed
+        self.window = torch.hann_window(self.FRAME)  # periodic: 50 % overlap sums to 1
+
+    def __call__(self, wav: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() >= self.prob:
+            return wav
+        pitch = 2 ** (_uniform(-self.semitones, self.semitones) / 12)
+        return self.apply(wav, pitch, _uniform(1 - self.speed, 1 + self.speed))
+
+    def apply(self, wav: torch.Tensor, pitch: float, speed: float) -> torch.Tensor:
+        n = wav.shape[-1]
+        percent = round(100 / pitch)  # whole percents keep the resampling kernel small
+        out = AF.resample(wav, 100, percent) if percent != 100 else wav  # pitch * p, length / p
+        rate = speed * out.shape[-1] / n  # undo that length change, then apply the speed
+        if abs(rate - 1) > 0.005:
+            out = self.stretch(out, rate)
+        missing = n - out.shape[-1]
+        if missing > 0:  # shorter word: keep it centred
+            out = torch.nn.functional.pad(out, (missing // 2, missing - missing // 2))
+        return fix_length(out, n).clamp(-1.0, 1.0)
+
+    def stretch(self, wav: torch.Tensor, rate: float) -> torch.Tensor:
+        """WSOLA: overlap-add frames read `rate` times faster than they are written, each taken where
+        it best continues the previous one, so the waveform's periods stay in phase."""
+        length = round(wav.shape[-1] / rate)
+        n_frames = length // self.HOP + 2
+        pad = self.FRAME + self.SEARCH
+        x = torch.nn.functional.pad(wav[0], (pad, pad + 2 * self.FRAME))
+        out = torch.zeros((n_frames + 1) * self.HOP)
+        pos = pad - self.HOP
+        for k in range(n_frames):
+            if k > 0:
+                target = x[pos + self.HOP:pos + self.HOP + self.FRAME]
+                low = pad - self.HOP + round(k * self.HOP * rate) - self.SEARCH
+                low = min(low, x.shape[-1] - self.FRAME - 2 * self.SEARCH - self.HOP)
+                frames = x[low:low + self.FRAME + 2 * self.SEARCH].unfold(0, self.FRAME, 1)
+                score = (frames @ target) / (frames.square().sum(1).sqrt() + 1e-6)
+                pos = low + int(score.argmax())
+            out[k * self.HOP:k * self.HOP + self.FRAME] += x[pos:pos + self.FRAME] * self.window
+        return out[self.HOP:self.HOP + length].unsqueeze(0)
 
 
 class VolumeJitter:
@@ -102,7 +155,10 @@ def build_waveform_augment(cfg: AugmentConfig, noise_paths: list[Path],
                            sample_rate: int, num_samples: int) -> Compose | None:
     if not cfg.enabled:
         return None
-    transforms: list = [
+    transforms: list = []
+    if cfg.pitch_speed_prob > 0 and (cfg.pitch_semitones > 0 or cfg.speed_jitter > 0):
+        transforms.append(PitchSpeed(cfg.pitch_speed_prob, cfg.pitch_semitones, cfg.speed_jitter))
+    transforms += [
         TimeShift(int(round(cfg.time_shift_ms / 1000 * sample_rate))),
         VolumeJitter(cfg.volume_jitter),
     ]

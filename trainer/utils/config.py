@@ -1,9 +1,14 @@
 """Trainer configuration - this file is the main config.
 
-The values are the defaults of the dataclasses below: edit them here and
-train.py uses them. One-off changes without editing the file:
+The values are the defaults of the dataclasses below. To change them:
 
-    python train.py -o training.epochs=2 -o features.type=mfcc
+- for one run:           python train.py -o training.epochs=2 -o data.split_by=recording
+- for your own machine:  put only the changed values in trainer/config.local.yaml (gitignored), e.g.
+
+    data:
+      exclude_recordings: [test, "20261220_001"]
+
+- for everybody:         edit this file
 
 Relative paths are resolved against the trainer/ folder. Each run saves a copy
 of the settings it used to runs/<run>/config.yaml.
@@ -20,24 +25,28 @@ from typing import Any
 
 import yaml
 
+LOCAL_CONFIG = "config.local.yaml"
+
 
 @dataclass
 class DataConfig:
     clips_dir: Path = Path("../Data/recordings/clips")   # collector output: clips/<label>/<clip_id>.wav
     csv_path: Path = Path("../Data/recordings/labels.csv")
-    # None = all 12 labels; a subset gives a smaller output layer, other labels' clips are ignored
-    classes: list[str] | None = field(default_factory=lambda: ["kone", "sisse", "taust", "valja"])
-    # a subset instead: field(default_factory=lambda: ["kone", "punane", "sisse", "taust", "valja"])
+    # None = every label in labels.json. A subset, e.g. ["kone", "sisse", "taust", "valja"], gives a
+    # smaller output layer; other labels' clips are ignored.
+    classes: list[str] | None = None
     sample_rate: int = 16000
     clip_duration_sec: float = 1.0          # shorter clips are zero-padded, longer ones center-cropped
     val_split: float = 0.15
     test_split: float = 0.10
-    # clip | overlap | recording - what must stay together when splitting:
+    # overlap | recording - what must stay together when splitting:
     #   overlap: clips whose audio overlaps (no duplicate leak)
     #   recording: whole recordings (honest 'new session' test, needs >= 3 recordings per class)
     split_by: str = "overlap"
-    # Recordings left out of training entirely (matched by the name given in the collector, also
-    # 'test (2)' etc.) - your held-out test session: python eval.py --recording-name test
+    # Recordings left out of training entirely (train, val and test); no files are deleted.
+    # One entry per line: the name given in the collector ("test" also covers "test (2)" etc.)
+    # or the recording_id from recordings.csv / labels.csv. "test" is the held-out test session
+    # (python eval.py --recording-name test); list your own bad recordings in config.local.yaml.
     exclude_recordings: list[str] = field(default_factory=lambda: ["test"])
     seed: int = 42
     num_workers: int = 4
@@ -49,7 +58,6 @@ class DataConfig:
 
 @dataclass
 class FeaturesConfig:
-    type: str = "melspec"       # melspec | mfcc
     n_mels: int = 40
     # The ESP32 firmware recomputes these features in C++ (export.py writes features.h), so
     # keep them easy to reproduce: power-of-two FFT and no centre padding.
@@ -57,8 +65,7 @@ class FeaturesConfig:
     hop_length: int = 160       # 10 ms at 16 kHz -> 1 + (16000 - 512) // 160 = 97 frames per 1 s clip
     win_length: int = 400       # 25 ms Hann window
     center: bool = False        # True would reflect-pad the clip edges (harder to match on the ESP32)
-    n_mfcc: int = 13            # only used when type == mfcc
-    log_eps: float = 1.0e-6     # log(mel + eps) for melspec
+    log_eps: float = 1.0e-6     # log(mel + eps)
     normalize: bool = True      # per-feature standardization (mean/std over the training set)
     norm_eps: float = 1.0e-5    # lower bound for std
 
@@ -75,6 +82,9 @@ class SpecAugmentConfig:
 @dataclass
 class AugmentConfig:
     enabled: bool = True
+    pitch_speed_prob: float = 0.7       # probability of changing pitch and speed (imitates other voices); 0 = off
+    pitch_semitones: float = 3.0        # random pitch within +-3 semitones
+    speed_jitter: float = 0.15          # random speaking speed +-15 %
     time_shift_ms: float = 100          # random shift within +-100 ms
     noise_mix_prob: float = 0.1         # probability of mixing a `taust` clip in
     noise_snr_db: list[float] = field(default_factory=lambda: [5, 20])   # random SNR range
@@ -99,16 +109,10 @@ class ModelConfig:
 class TrainingConfig:
     batch_size: int = 16
     epochs: int = 100                   # early stopping usually ends the run well before this
-    lr: float = 1.0e-3
+    lr: float = 1.0e-3                  # AdamW, cosine decay to 0 over `epochs`
     weight_decay: float = 1.0e-4
-    optimizer: str = "adamw"            # adamw | adam | sgd
-    momentum: float = 0.9               # sgd only
-    scheduler: str = "cosine"           # cosine | step | none
-    step_size: int = 10                 # step scheduler: epochs between LR drops
-    step_gamma: float = 0.5             # step scheduler: LR multiplier per drop
-    warmup_epochs: int = 0
     grad_clip: float = 1.0              # max grad norm; 0 disables
-    early_stopping_patience: int = 50   # val set is small (~110 clips) and noisy - stops too early otherwise
+    early_stopping_patience: int = 50   # epochs without a better val accuracy; a small val set is noisy
     class_weighting: bool = True        # inverse-frequency weighting for imbalanced classes
     mixed_precision: bool = True        # torch.amp on CUDA (ignored on CPU)
     deterministic: bool = False         # True = reproducible cuDNN kernels (slower)
@@ -119,8 +123,6 @@ class LoggingConfig:
     run_name: str = "my_model_v1"
     save_dir: Path = Path("runs")
     log_every_batches: int = 10         # batch-level loss lines in training_log.txt
-    tensorboard: bool = False           # optional, requires `pip install tensorboard`
-    save_best_only: bool = True         # False = also keep epoch_NNN.pt for every epoch
 
 
 @dataclass
@@ -158,7 +160,7 @@ def default_raw() -> dict[str, Any]:
 
 def _build(cls: type, values: Any, where: str, base_dir: Path) -> Any:
     """Strict dict -> dataclass: every field must be present and unknown keys are an error,
-    so a typo in an override or an old checkpoint can never silently fall back to a default."""
+    so a typo in an override can never silently fall back to a default."""
     if not isinstance(values, dict):
         raise ValueError(f"Config section '{where}' must be a mapping")
     hints = typing.get_type_hints(cls)
@@ -210,19 +212,30 @@ def config_from_dict(raw: dict[str, Any], base_dir: Path) -> Config:
         raise ValueError(f"Config: missing sections {missing}, unknown sections {unknown}")
     hints = typing.get_type_hints(Config)
     sections = {name: _build(hints[name], raw[name], name, base_dir) for name in fields}
-
-    # Model args are free-form; resolve any relative `*_path` string the same way as other paths.
-    args = dict(sections["model"].args or {})
-    for key, value in args.items():
-        if key.endswith("_path") and isinstance(value, str) and not Path(value).is_absolute():
-            args[key] = str((base_dir / value).resolve())
-    sections["model"].args = args
     return Config(**sections, raw=copy.deepcopy(raw))
 
 
+def config_from_checkpoint(stored: dict[str, Any], base_dir: Path) -> Config:
+    """Config stored in a checkpoint, which may come from another version of this file: settings that
+    no longer exist are dropped, newer ones get their default."""
+    raw = default_raw()
+    for section, values in stored.items():
+        if section in raw:
+            raw[section].update({key: value for key, value in values.items() if key in raw[section]})
+    return config_from_dict(raw, base_dir)
+
+
 def load_config(base_dir: Path, overrides: list[str] | None = None) -> Config:
-    """The settings defined in this file, with optional `section.key=value` overrides applied."""
-    return config_from_dict(apply_overrides(default_raw(), overrides or []), base_dir)
+    """The settings in this file + config.local.yaml (if it exists) + `section.key=value` overrides."""
+    raw = default_raw()
+    local = base_dir / LOCAL_CONFIG
+    if local.is_file():
+        for section, values in (yaml.safe_load(local.read_text(encoding="utf-8")) or {}).items():
+            unknown = set(values) - set(raw.get(section, {}))
+            if unknown:
+                raise KeyError(f"{LOCAL_CONFIG}: unknown setting(s) in '{section}': {sorted(unknown)}")
+            raw[section].update(values)
+    return config_from_dict(apply_overrides(raw, overrides or []), base_dir)
 
 
 def save_config(cfg: Config, path: Path) -> None:

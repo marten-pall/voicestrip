@@ -10,9 +10,10 @@ Kõnet tuvastab **ESP32-S3 ise** väikese närvivõrguga: pilve, WiFi-t ega tele
 - **Tee omaks:** salvesta oma hääl (või uued sõnad) brauseripõhise kogujaga, treeni CNN
   PyTorchis ja ekspordi see ESP32-le.
 
-> **Staatus:** riistvara, firmware, koguja, treenimine ja eksport töötavad. Lõplik treenitud mudel
-> (`models/voicestrip.pt` + `esp32/voicestrip/model_data.h`) avaldatakse, kui andmeid on piisavalt.
-> Seni treeni oma mudel (peatükk 4).
+> **Avaldatud mudel:** tunneb kõiki 10 käsklust. Treeningust välja jäetud sessioonis tundis see õigesti
+> ära 91% klippidest (254 klippi). Mudel õppis mõnelt eesti keele kõnelejalt, seega on uue häälega
+> tulemus kehvem: kui jätsime ühe kõneleja treeningust välja, töötasid *sisse* / *välja* endiselt,
+> aga enamik värvi- ja efektikäsklusi mitte. Kui see sind ei mõista, treeni oma häälega (peatükk 4).
 
 ---
 
@@ -74,8 +75,8 @@ ESP32 taaskäivitub pidevalt. Kasuta 12 V ≥ 6 A adapterit või piira heledust 
 
 Parem kui ühtlane piirang: **voolupiirang**, nt 5 A adapteri jaoks `#define LED_MAX_CURRENT_MA 4500`.
 Firmware hindab riba voolu kolme PWM kanali järgi (`LED_STRIP_FULL_MA`, vaikimisi 6000 = 5 m
-täisvalges) ja tumendab ainult seda, mis läheks üle: täisvalge ja kollane; punane, roheline ja
-sinine eraldi (~2 A igaüks) jäävad täisheledusele. Jäta adapteri nimivoolust ~10% varu.
+täisvalges) ja tumendab ainult värve, mis läheksid üle. Üksikud värvid (~2 A igaüks) jäävad
+täisheledusele. Jäta adapteri nimivoolust ~10% varu.
 
 ### Ühendused
 
@@ -177,9 +178,9 @@ endiselt USB-d. Kui porti ei ilmu, luba Arduino IDE / Python Windowsi tulemüür
 
 ## 4. Oma mudeli treenimine
 
-Selle repo mudel õppis *ühe* inimese häält *ühes* kodus. See töötab kõige paremini sarnaste häälte
-ja ruumidega. Oma hääle, aktsendi või uute sõnade jaoks kogu andmed ja treeni. Selleks kulub õhtu
-või kaks.
+Avaldatud mudel töötab kõige paremini nende häälte, mikrofoni ja ruumidega, millega see treeniti. Oma
+hääle, aktsendi või uute sõnade jaoks kogu andmed ja treeni. Selleks kulub õhtu või kaks.
+Avaldatud mudeli salvestusi repos ei ole.
 
 ### 4.1 Andmete kogumine
 
@@ -215,7 +216,7 @@ Rakendus prindib selle arvuti kohtvõrgu IP. Edasi:
    silt → **💾 Accept**. Töötab ka brauseri mikrofon (ainult `localhost`-i kaudu).
 
 Windowsis luba Python tulemüürist läbi (*Private* võrgus, või *Public*, kui su WiFi profiil on
-avalik). Detailid ja CSV formaat: [`Data/README.md`](Data/README.md).
+avalik). Detailid ja CSV formaat: [`Data/README.et.md`](Data/README.et.md).
 
 **Kui palju andmeid on vaja:** vähemalt ~150 klippi käskluse kohta (hea: 300+), **15+ eraldi
 salvestusest**, mitmelt inimeselt, eri kaugustelt ja ruumidest. `taust` ja `kone` peaksid olema
@@ -232,13 +233,15 @@ python -m venv venv
 source venv/bin/activate         # Windows: venv\Scripts\activate
 pip install torch torchaudio     # CUDA versioon: vt pytorch.org
 pip install -r requirements.txt
-python train.py -o "data.classes=[hajuv, heledam, kone, punane, roheline, sinine, sisse, taust, tumedam, valge, valja, vilkuv]" -o data.split_by=recording
+python train.py -o data.split_by=recording   # aus test kuulmata salvestustel
+python train.py                              # seejärel mudel, mida kasutad
 ```
 
-Kõik seaded on failis `trainer/utils/config.py`; `-o key=value` muudab ühte neist. Iga treening
-kirjutab kausta `runs/<nimi>_<aeg>/` faili `best.pt`, mõõdikud ja segadusmaatriksi.
-`split_by=recording` hoiab terved salvestused treeningust eemal, et testitulemus oleks aus.
-Detailid: [`trainer/README.md`](trainer/README.md).
+Iga treening kirjutab kausta `runs/<nimi>_<aeg>/` faili `best.pt`, treeningukõverad ja segadusmaatriksi.
+`split_by=recording` testib tervetel salvestustel, mida mudel pole kuulnud, seega näitab tulemus,
+kuidas uus sessioon läheks. Vaikimisi jaotus jagab iga salvestuse treeningu ja testi vahel: kasutamiseks
+parem mudel, aga optimistlik tulemus. Seaded on failis `trainer/utils/config.py`; `-o key=value` muudab ühte.
+Detailid: [`trainer/README.et.md`](trainer/README.et.md).
 
 ### 4.3 Eksport ESP32-le
 
@@ -280,7 +283,8 @@ INMP441 ──I2S 16 kHz──► ringpuhver ──iga 250 ms: viimane 1 s──
 - **Mudel:** 5 × (Conv 3×3 → BatchNorm → ReLU), plokkide vahel 2×2 max-pool (32→48→64→96→128
   kanalit), globaalne keskmine, lineaarkiht. ~210k parameetrit, ~26M korrutamist-liitmist ühe
   ennustuse kohta; viimane plokk näeb ~0.8 s heli ehk kogu sõna.
-  Treenitud ajanihke, helitugevuse ja taustamüra augmentatsiooni ning SpecAugmendiga.
+  Treening muudab klippe juhusliku helikõrguse ja kiirusega (lisatud pärast avaldatud mudelit), ajanihke,
+  helitugevuse, taustamüra ja SpecAugmendiga.
 - **Otsused:** ennustus iga 250 ms järel libiseval 1 s aknal; kolm viimast keskmistatakse;
   käsklus vajab ≥ 0.80 ja seejärel peab enne järgmist mööduma 1.5 s.
 
@@ -295,7 +299,7 @@ INMP441 ──I2S 16 kHz──► ringpuhver ──iga 250 ms: viimane 1 s──
 | Riba välgatab käivitusel / üleslaadimisel valgelt | Lisa 10 kΩ GPIO → 3.3 V pull-upid |
 | Serial Monitoris ainult `entry 0x403c88b8` | *USB CDC On Boot* ei klapi kasutatava USB pordiga või laeti üles vale sketch (kontrolli `.ino.bin` nime) |
 | `Failed to connect to ESP32-S3` | BOOT + RESET (peatükk 3, samm 5) |
-| Kompileerimisel `Voice control needs model_data.h` | Mudelit pole veel eksporditud: ekspordi (4.3) või kasuta `COLLECTOR_MODE 1` |
+| Kompileerimisel `Voice control needs model_data.h` | `model_data.h` / `features.h` puuduvad sketchi kaustast: taasta need repost või ekspordi uuesti (4.3) |
 | `Mudeli mälu ... eraldamine ebaõnnestus` | *Tools → PSRAM → OPI PSRAM* |
 | `Didn't find op for builtin opcode` | Lisa see op `kws.cpp` resolverisse (`resolver.Add...`) |
 | Reageerib tavalisele jutule / telekale | Tõsta `KWS_THRESHOLD`; salvesta rohkem `kone` ja `taust` klippe |

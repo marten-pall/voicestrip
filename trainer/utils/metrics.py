@@ -11,12 +11,6 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 import torch  # noqa: E402
 
 
-def accuracy(logits: torch.Tensor, targets: torch.Tensor) -> float:
-    if targets.numel() == 0:
-        return 0.0
-    return (logits.argmax(dim=1) == targets).float().mean().item()
-
-
 def confusion_matrix(preds: torch.Tensor, targets: torch.Tensor, num_classes: int) -> torch.Tensor:
     """[num_classes, num_classes] counts; rows = true label, cols = predicted."""
     idx = targets.long() * num_classes + preds.long()

@@ -11,9 +11,10 @@ neural network: no cloud, no WiFi, no phone app.
 - **Make it yours:** record your own voice (or new words) with the browser-based collector,
   train the CNN in PyTorch, export it to the ESP32.
 
-> **Status:** hardware, firmware, collector, training and export pipeline work. The final
-> trained model (`models/voicestrip.pt` + `esp32/voicestrip/model_data.h`) is published once
-> enough data is collected. Until then, train your own (section 4).
+> **Published model:** knows all 10 commands. It got 91 % of 254 clips right in a session kept out of
+> training. It learned from a few Estonian speakers, so expect worse results with a new
+> voice: when we left one speaker out of training, *sisse* / *välja* still worked, but most colour
+> and effect words did not. If it does not understand you, train it with your voice (section 4).
 
 ---
 
@@ -78,8 +79,8 @@ and the ESP32 keeps rebooting. Either use a 12 V ≥ 6 A adapter, or cap the bri
 
 Better than a flat cap: a **current budget**, e.g. `#define LED_MAX_CURRENT_MA 4500` for a 5 A adapter.
 The firmware estimates the strip current from the three PWM channels (`LED_STRIP_FULL_MA`, default
-6000 = 5 m at full white) and dims only what would exceed it: full white and yellow; red, green
-and blue alone (~2 A each) stay at full brightness. Leave ~10 % margin below the adapter's rating.
+6000 = 5 m at full white) and dims only colours that would exceed it. Single colours (~2 A each)
+stay at full brightness. Leave ~10 % margin below the adapter's rating.
 
 ### Wiring
 
@@ -181,9 +182,9 @@ If the port does not show up, allow Arduino IDE / Python through the Windows fir
 
 ## 4. Train your own model
 
-The model in this repository learned *one* person's voice in *one* home. It works best for
-voices and rooms like those. For your own voice, accent or new words, collect data and
-train. It takes an evening or two.
+The published model works best for the voices, microphone and rooms it was trained with. For your
+own voice, accent or new words, collect data and train. It takes an evening or two.
+The recordings behind the published model are not included.
 
 ### 4.1 Collect data
 
@@ -236,12 +237,14 @@ python -m venv venv
 source venv/bin/activate         # Windows: venv\Scripts\activate
 pip install torch torchaudio     # CUDA build: see pytorch.org
 pip install -r requirements.txt
-python train.py -o "data.classes=[hajuv, heledam, kone, punane, roheline, sinine, sisse, taust, tumedam, valge, valja, vilkuv]" -o data.split_by=recording
+python train.py -o data.split_by=recording   # honest test on unseen recordings
+python train.py                              # then the model you will use
 ```
 
-All settings live in `trainer/utils/config.py`; `-o key=value` overrides one. Each run writes
-`runs/<name>_<timestamp>/` with `best.pt`, metrics and a confusion matrix.
-`split_by=recording` keeps whole recordings out of training for an honest test score.
+Each run writes `runs/<name>_<timestamp>/` with `best.pt`, training curves and a confusion matrix.
+`split_by=recording` tests on whole recordings the model never heard, so its score shows how a new
+session would go. The default split spreads every recording over train and test: a better model
+to use, but an optimistic score. Settings live in `trainer/utils/config.py`; `-o key=value` overrides one.
 Details: [`trainer/README.md`](trainer/README.md).
 
 ### 4.3 Export to the ESP32
@@ -284,7 +287,8 @@ INMP441 ──I2S 16 kHz──► ring buffer ──every 250 ms: last 1 s──
 - **Model:** 5 × (Conv 3×3 → BatchNorm → ReLU) with a 2×2 max-pool between blocks (32→48→64→96→128
   channels), global average, linear. ~210k parameters, ~26M multiply-adds per inference; the last block
   sees ~0.8 s of audio, i.e. the whole word.
-  Trained with time-shift, volume and background-noise augmentation plus SpecAugment.
+  Training augments the clips with random pitch and speed (added after the published model), time shift,
+  volume, background noise and SpecAugment.
 - **Decisions:** an inference every 250 ms on a sliding 1 s window; three are averaged; a
   command needs ≥ 0.80 and then 1.5 s pass before the next one.
 
@@ -299,7 +303,7 @@ INMP441 ──I2S 16 kHz──► ring buffer ──every 250 ms: last 1 s──
 | Strip flashes white at boot / upload | Add the 10 kΩ GPIO → 3.3 V pull-ups |
 | Serial Monitor shows only `entry 0x403c88b8` | *USB CDC On Boot* does not match the USB port in use, or the wrong sketch was uploaded (check the `.ino.bin` name) |
 | `Failed to connect to ESP32-S3` | BOOT + RESET (section 3, step 5) |
-| `Voice control needs model_data.h` when compiling | No model exported yet: export one (4.3) or use `COLLECTOR_MODE 1` |
+| `Voice control needs model_data.h` when compiling | `model_data.h` / `features.h` are missing from the sketch folder: restore them from this repository or export again (4.3) |
 | `Mudeli mälu ... eraldamine ebaõnnestus` | *Tools → PSRAM → OPI PSRAM* |
 | `Didn't find op for builtin opcode` | Add that op to the resolver in `kws.cpp` (`resolver.Add...`) |
 | Reacts to normal talk / TV | Raise `KWS_THRESHOLD`; record more `kone` and `taust` |

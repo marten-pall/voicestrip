@@ -121,7 +121,7 @@ class Esp32Link:
         self.cond = threading.Condition()
         self.last_seen = 0.0
         self.device: dict = {}
-        self.recording: dict | None = None  # {id, name, default_label, started_at, stream}
+        self.recording: dict | None = None  # {id, name, default_label, stream}
         self.monitor: _Stream | None = None
         self.monitor_used = 0.0
         self._monitor_count = 0
@@ -175,17 +175,15 @@ class Esp32Link:
 
     # --------------------------------------------------------------- recording
 
-    def start(self, recording_id: str, name: str, default_label: str) -> str:
+    def start(self, recording_id: str, name: str, default_label: str) -> None:
         with self.cond:
             if not self.online:
                 raise Esp32Error("ESP32 pole võrgus. Kontrolli toidet, WiFi-t ja serveri aadressi "
                                  "config.h-s (vt /esp32-mic-test).")
             if self.recording is not None:
                 raise Esp32Error(f"Salvestus {self.recording['id']} juba käib")
-            started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
             self.recording = {"id": recording_id, "name": name, "default_label": default_label,
-                              "started_at": started_at, "stream": _Stream(recording_id, keep_audio=True)}
-        return started_at
+                              "stream": _Stream(recording_id, keep_audio=True)}
 
     def status(self) -> dict:
         with self.cond:
@@ -238,7 +236,7 @@ class Esp32Link:
             warnings.append(f"ESP32 puhver sai täis: {stream.dropped / SAMPLE_RATE:.1f} s heli jäi vahele (nõrk WiFi?)")
         if stream.restarts:
             warnings.append(f"ESP32 voog algas {stream.restarts}x uuesti (taaskäivitus?) - salvestuses võib olla lünki")
-        meta = {key: rec[key] for key in ("id", "name", "default_label", "started_at")}
+        meta = {key: rec[key] for key in ("id", "name", "default_label")}
         meta["warning"] = "; ".join(warnings) or None
         if stream.samples < MIN_DURATION_SEC * SAMPLE_RATE:
             raise Esp32Error("Salvestus on tühi või liiga lühike")
