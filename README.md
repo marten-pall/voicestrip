@@ -335,6 +335,6 @@ voicestrip/
 
 ## License
 
-TODO
+[MIT](LICENSE), including the published model.
 
 Author: Märten Pall

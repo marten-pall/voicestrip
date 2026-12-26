@@ -331,6 +331,6 @@ voicestrip/
 
 ## Litsents
 
-TODO
+[MIT](LICENSE), kaasa arvatud avaldatud mudel.
 
 Autor: Märten Pall
